@@ -1,4 +1,4 @@
-"""SQLite persistence: analyses, reference collection, match candidates, audit events."""
+"""Database connections for local SQLite and remote Turso."""
 import json
 import sqlite3
 from contextlib import contextmanager
@@ -61,13 +61,31 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-@contextmanager
-def get_conn():
-    path = Path(get_settings()["db_path"])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+def _connect(settings: dict):
+    """Select Turso only when both credentials are non-empty; otherwise use SQLite."""
+    url = settings.get("turso_database_url")
+    token = settings.get("turso_auth_token")
+    if url and token:
+        # Import lazily so local SQLite use does not depend on Turso connectivity.
+        import turso_serverless
+
+        conn = turso_serverless.connect(url, auth_token=token)
+    else:
+        path = Path(settings["db_path"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(path)
+
+    # turso_serverless provides a sqlite3.Row-compatible row_factory contract.
+    # This preserves name-based indexing and dict(row) used by the API.
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+@contextmanager
+def get_conn():
+    """Yield a backend-neutral connection and preserve commit/rollback semantics."""
+    conn = _connect(get_settings())
     try:
         yield conn
         conn.commit()
